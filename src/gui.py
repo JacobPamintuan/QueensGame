@@ -1,29 +1,34 @@
 import pygame
 import time
-# from board import Board
-# from validate import Validator
-# from solve import Solver
-# from deduce import Deducer
-
-import sys
-sys.path.append('../data')
-sys.path.append('.')
 
 from colors import colors
 from board import Board
 from validation import Validator
 from solve import Solver
 from deduce import Deducer
+from dropdown import Dropdown
+from fonts import create_font
 
 class GUI:
-    def __init__(self, caption, grid_size, cell_size, color_palette_name):
+    TOOLBAR_HEIGHT = 86
+
+    def __init__(self, caption, grid_size, cell_size, color_palette_name,
+                 puzzle_options=None, selected_puzzle=None):
+        self.font = create_font(23)
+        self.label_font = create_font(20)
         self.GRID_SIZE = grid_size
         self.CELL_SIZE = cell_size
         self.WINDOW_SIZE = self.GRID_SIZE * self.CELL_SIZE
 
         self.color_palette = colors["REGION_COLORS"][color_palette_name]
 
-        self.screen = pygame.display.set_mode((self.WINDOW_SIZE, self.WINDOW_SIZE))
+        self.puzzle_dropdown = Dropdown((16, 32, 360, 36), puzzle_options or [],
+                                        selected_puzzle, self.font)
+        self.palette_dropdown = Dropdown((392, 32, 192, 36),
+                                        [(name, name.title()) for name in colors["REGION_COLORS"]],
+                                        color_palette_name, self.font)
+        self.requested_puzzle = None
+        self.update_window_size(grid_size)
 
         self.drag = False
         self.drag_place = False
@@ -37,12 +42,58 @@ class GUI:
         self.GRID_SIZE = grid_size
         self.CELL_SIZE = 600 // self.GRID_SIZE
         self.WINDOW_SIZE = self.GRID_SIZE * self.CELL_SIZE
-        self.screen = pygame.display.set_mode((self.WINDOW_SIZE, self.WINDOW_SIZE))
+        self.screen = pygame.display.set_mode((600, self.WINDOW_SIZE + self.TOOLBAR_HEIGHT))
+
+    def set_puzzle(self, board_data, puzzle_key):
+        self.update_window_size(board_data.size)
+        self.puzzle_dropdown.selected = puzzle_key
+        self.puzzle_dropdown.is_open = False
+        self.palette_dropdown.is_open = False
+        self.requested_puzzle = None
+        self.history.clear()
+        self.drag = False
+        self.drag_place = False
+        pygame.display.set_caption(f"Queen's Game: {board_data.name}")
+
+    def _board_cell(self, pos):
+        x, y = pos
+        y -= self.TOOLBAR_HEIGHT
+        if 0 <= x < self.WINDOW_SIZE and 0 <= y < self.WINDOW_SIZE:
+            return y // self.CELL_SIZE, x // self.CELL_SIZE
+        return None
+
+    def _handle_dropdowns(self, event):
+        dropdowns = (self.puzzle_dropdown, self.palette_dropdown)
+        # Let another toolbar control open with a single click.
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for dropdown in dropdowns:
+                if dropdown.rect.collidepoint(event.pos):
+                    for other in dropdowns:
+                        if other is not dropdown:
+                            other.is_open = False
+        for dropdown in sorted(dropdowns, key=lambda item: not item.is_open):
+            previous = dropdown.selected
+            consumed, value = dropdown.handle_event(event)
+            if value is not None:
+                if dropdown is self.puzzle_dropdown:
+                    if value != previous:
+                        self.requested_puzzle = value
+                else:
+                    self.color_palette = colors["REGION_COLORS"][value]
+            if consumed:
+                self.drag = False
+                self.drag_place = False
+                return True
+        return False
 
     def draw(self, board_data : Board, win):
 
+        self.screen.fill((239, 243, 248))
+        # Keep board drawing relative to the area below the toolbar.
+        board_surface = self.screen.subsurface((0, self.TOOLBAR_HEIGHT, self.WINDOW_SIZE, self.WINDOW_SIZE))
+
         padding = self.CELL_SIZE//10
-        thickness = self.CELL_SIZE//40
+        thickness = max(1, self.CELL_SIZE//40)
 
         
         # Draw regions
@@ -55,19 +106,19 @@ class GUI:
                 
 
 
-                pygame.draw.rect(self.screen, color, (col * self.CELL_SIZE, row * self.CELL_SIZE, self.CELL_SIZE, self.CELL_SIZE))
+                pygame.draw.rect(board_surface, color, (col * self.CELL_SIZE, row * self.CELL_SIZE, self.CELL_SIZE, self.CELL_SIZE))
 
 
         for row,col in board_data.queens:
-            pygame.draw.circle(self.screen, colors["BLACK"], (self.CELL_SIZE * col + self.CELL_SIZE // 2 , self.CELL_SIZE * row + self.CELL_SIZE // 2),self.CELL_SIZE//2-padding,thickness)
+            pygame.draw.circle(board_surface, colors["BLACK"], (self.CELL_SIZE * col + self.CELL_SIZE // 2 , self.CELL_SIZE * row + self.CELL_SIZE // 2),self.CELL_SIZE//2-padding,thickness)
 
         for row,col in board_data.markers:
-            pygame.draw.line(self.screen, colors["BLACK"],
+            pygame.draw.line(board_surface, colors["BLACK"],
                                 (col * self.CELL_SIZE + padding, row * self.CELL_SIZE + padding), 
                                 ((col+1)*self.CELL_SIZE - padding, (row+1)*self.CELL_SIZE - padding),
                                 thickness) 
             
-            pygame.draw.line(self.screen, colors["BLACK"],
+            pygame.draw.line(board_surface, colors["BLACK"],
                                 (col * self.CELL_SIZE + padding, (row+1) * self.CELL_SIZE - padding), 
                                 ((col+1)*self.CELL_SIZE - padding, row*self.CELL_SIZE + padding),
                                 thickness) 
@@ -80,9 +131,14 @@ class GUI:
             grid_color = colors["BLACK"] 
         # Draw gridlines
         for i in range(board_data.size + 1):
-            pygame.draw.line(self.screen, grid_color, (i * self.CELL_SIZE, 0), (i * self.CELL_SIZE, self.WINDOW_SIZE), 2)  # Vertical
-            pygame.draw.line(self.screen, grid_color, (0, i * self.CELL_SIZE), (self.WINDOW_SIZE, i * self.CELL_SIZE), 2)  # Horizontal
+            pygame.draw.line(board_surface, grid_color, (i * self.CELL_SIZE, 0), (i * self.CELL_SIZE, self.WINDOW_SIZE), 2)  # Vertical
+            pygame.draw.line(board_surface, grid_color, (0, i * self.CELL_SIZE), (self.WINDOW_SIZE, i * self.CELL_SIZE), 2)  # Horizontal
             
+        self.screen.blit(self.label_font.render("Puzzle", True, (69, 83, 105)), (16, 10))
+        self.screen.blit(self.label_font.render("Color palette", True, (69, 83, 105)), (392, 10))
+        # Open menus must appear over the board and the other closed control.
+        for dropdown in sorted((self.puzzle_dropdown, self.palette_dropdown), key=lambda item: item.is_open):
+            dropdown.draw(self.screen)
         pygame.display.flip()
 
 
@@ -130,15 +186,18 @@ class GUI:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return False, win
+
+            if self._handle_dropdowns(event):
+                if self.requested_puzzle is not None:
+                    return True, False
+                continue
             
 
             if event.type == pygame.MOUSEMOTION:
                 if self.drag == True:
-                    x, y = event.pos
-                    col = x // self.CELL_SIZE
-                    row = y // self.CELL_SIZE    
-
-                    self.drag_markers(board_data, row, col)
+                    cell = self._board_cell(event.pos)
+                    if cell is not None:
+                        self.drag_markers(board_data, *cell)
 
             if event.type == pygame.MOUSEBUTTONUP:
                 self.drag = False
@@ -146,11 +205,13 @@ class GUI:
 
             if event.type == pygame.MOUSEBUTTONDOWN:
 
+                cell = self._board_cell(event.pos)
+                if cell is None or event.button not in (1, 2, 3):
+                    continue
+
                 self.history.append(board_data.copy_pieces())
 
-                x, y = event.pos
-                col = x // self.CELL_SIZE
-                row = y // self.CELL_SIZE
+                row, col = cell
 
                 if event.button == 1:  # Left click
                     if board_data.cell_is_queen(row, col):

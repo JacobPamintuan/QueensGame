@@ -1,9 +1,5 @@
 import pygame
-import os
 import json
-import requests
-
-# import sys
 
 
 from board import Board
@@ -30,9 +26,8 @@ def get_original_board_data(data, mapNum):
     key = f"map{mapNum}"
 
     
-    if mapNum not in range(1,101):
-        print(f"Invalid Map Number for {MAPS_FILE_ORIGINAL}")
-        return None
+    if key not in data:
+        raise ValueError(f"Map {mapNum} not found in {MAPS_FILE_ORIGINAL}.")
 
     mapData = data[key]
     
@@ -66,36 +61,70 @@ def get_archive_board_data(data, mapNum: int):
 def load_board(board_data: Board, gui: GUI):
     gui.update_window_size(board_data.size)
 
+
+def get_puzzle_options(datasets):
+    """List actual puzzle IDs from both datasets, without assuming contiguous IDs."""
+    options = []
+    for entry in sorted(datasets["archive"], key=lambda entry: entry["id"], reverse=True):
+        label = f"Archive #{entry['id']}"
+        if entry.get("date"):
+            label += f" - {entry['date']}"
+        options.append((("archive", entry["id"]), label))
+    original_ids = sorted(int(key[3:]) for key in datasets["original"]
+                          if key.startswith("map") and key[3:].isdigit())
+    options.extend((("original", map_id), f"Original #{map_id}") for map_id in original_ids)
+    return options
+
+
+def get_puzzle_board(datasets, puzzle_key):
+    source, map_id = puzzle_key
+    loader = get_archive_board_data if source == "archive" else get_original_board_data
+    return loader(datasets[source], map_id)
+
+
 def main():
-
-    map_data = MapData(ARCHIVE)
-    
-    assert map_data, "MAP DATA COULD NOT BE LOADED"
-    
-
+    datasets = {"original": MapData(False).data}
     if ARCHIVE:
-        board_data = get_archive_board_data(map_data.data, MAPNUM)
+        datasets["archive"] = MapData(True).data
     else:
-        board_data = get_original_board_data(map_data.data, MAPNUM)
-        
-    assert board_data, "BOARD DATA COULD NOT BE LOADED"
+        # Original mode skips the network refresh but still offers cached archives.
+        with open(MAPS_FILE_ARCHIVE) as archive_file:
+            datasets["archive"] = json.load(archive_file)
+
+    puzzle_options = get_puzzle_options(datasets)
+    map_id = MAPNUM
+    if ARCHIVE and map_id <= 0:
+        map_id += max(entry["id"] for entry in datasets["archive"])
+    selected_puzzle = ("archive" if ARCHIVE else "original", map_id)
+    if selected_puzzle not in dict(puzzle_options):
+        selected_puzzle = puzzle_options[0][0]
+    board_data = get_puzzle_board(datasets, selected_puzzle)
     validator = Validator()
     solver = Solver()
     deducer = Deducer()
 
     caption = f"Queen's Game: {board_data.name}"
-    gui = GUI(caption, grid_size=board_data.size, cell_size=60,color_palette_name=COLOR_PALETTE)
-    load_board(board_data, gui)
+    gui = GUI(caption, grid_size=board_data.size, cell_size=60,
+              color_palette_name=COLOR_PALETTE, puzzle_options=puzzle_options,
+              selected_puzzle=selected_puzzle)
 
 
     print(f"{board_data.name}")
     win = False
     running = True
+    clock = pygame.time.Clock()
     while running:
         gui.draw(board_data, win)
         running, win = gui.handle_events(board_data, validator,solver,deducer, win)
 
-        # Handle additional game logic like deductions, solving, etc.
+        if gui.requested_puzzle is not None:
+            selected_puzzle = gui.requested_puzzle
+            board_data = get_puzzle_board(datasets, selected_puzzle)
+            gui.set_puzzle(board_data, selected_puzzle)
+            win = False
+            print(board_data.name)
+
+        clock.tick(60)
         if not running:
             break
 
